@@ -130,20 +130,38 @@ void main() {
           service.overview(owner, null),
           throwsA(error('admin_session_required')),
         );
+      },
+    );
+    test(
+      'cached verified Google identity still requires and accepts fresh TOTP',
+      () async {
+        final cached = Principal(
+          owner.id,
+          UserRole.buyer,
+          adminEligible: true,
+          googleVerified: true,
+          tokenIssuedAt: DateTime.now().subtract(const Duration(minutes: 20)),
+        );
         await expectLater(
-          service.unlock(
-            Principal(
-              owner.id,
-              UserRole.buyer,
-              adminEligible: true,
-              googleVerified: true,
-              tokenIssuedAt: DateTime.now().subtract(
-                const Duration(minutes: 6),
-              ),
-            ),
-            '000000',
-          ),
-          throwsA(error('admin_login_required')),
+          service.overview(cached, null),
+          throwsA(error('admin_session_required')),
+        );
+        final code = AdminCrypto.totp(
+          secret,
+          DateTime.now().millisecondsSinceEpoch ~/ 30000,
+        );
+        final result = await service.unlock(cached, code);
+        expect(result['session'], isA<String>());
+        expect(
+          (await service.overview(
+            cached,
+            result['session'] as String,
+          ))['users'],
+          isA<List>(),
+        );
+        await expectLater(
+          service.unlock(cached, code),
+          throwsA(error('invalid_code')),
         );
       },
     );

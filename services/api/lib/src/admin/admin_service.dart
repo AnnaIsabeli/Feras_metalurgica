@@ -22,21 +22,6 @@ class AdminService {
     }
   }
 
-  void fresh(Principal actor) {
-    eligible(actor);
-    final issued = actor.tokenIssuedAt;
-    final age = issued == null
-        ? const Duration(days: 1)
-        : now().toUtc().difference(issued);
-    if (age.isNegative || age > const Duration(minutes: 5)) {
-      throw const ApiError(
-        401,
-        'admin_login_required',
-        'Saia e entre novamente com Google para acessar a administração.',
-      );
-    }
-  }
-
   Future<void> _audit(
     Session tx,
     String actor,
@@ -68,7 +53,7 @@ class AdminService {
   }
 
   Future<Map<String, dynamic>> enroll(Principal actor) async {
-    fresh(actor);
+    eligible(actor);
     return pool.runTx((tx) async {
       final user = (await tx.execute(
         Sql.named(
@@ -163,7 +148,7 @@ class AdminService {
   }
 
   Future<Map<String, dynamic>> unlock(Principal actor, String code) async {
-    fresh(actor);
+    eligible(actor);
     final response = await pool.runTx((tx) async {
       final rows = await tx.execute(
         Sql.named(

@@ -7,7 +7,16 @@ O painel é acessível em **Conta → Administração**, no domínio público. N
 1. Um administrador autenticado informa e-mail Google, perfil e motivo, e confirma a autorização.
 2. Vendedor já cadastrado recebe a permissão imediatamente. Para uma conta ainda ausente, a autorização é aplicada no primeiro login Google com o e-mail confirmado. A autorização pendente expira em sete dias. O painel não envia e-mails automaticamente.
 3. Administrador convidado entra com sua própria conta e configura seu próprio autenticador. O convite sozinho não libera o painel.
-4. Google + código TOTP liberam uma sessão administrativa de cinco minutos. Convites de administrador exigem que essa confirmação tenha ocorrido nos últimos dois minutos.
+4. Token Google válido + código TOTP liberam uma sessão administrativa de cinco minutos. Convites de administrador exigem que essa confirmação tenha ocorrido nos últimos dois minutos.
+
+## Tokens Google no Android
+
+O Google pode reutilizar um ID token ainda válido após o usuário selecionar a conta.
+A data de emissão (`iat`) não comprova um novo login interativo. A API verifica
+assinatura, emissor, audiência, apresentador autorizado e expiração do token.
+A confirmação recente da administração é feita pelo TOTP, com proteção contra
+reutilização, sessão de cinco minutos e janela de dois minutos para convidar admins.
+O cadastro inicial continua exigindo convite válido e confirmação do novo TOTP.
 
 ## Proteções
 
@@ -44,8 +53,8 @@ Todos exigem Google verificado; os acessos são revalidados no servidor.
 
 | Endpoint | Exigência adicional |
 | --- | --- |
-| `POST /v1/admin/enrollment` | Convite válido e login Google recente; somente a própria conta ainda não ativada |
-| `POST /v1/admin/session` | Login recente + TOTP, conta habilitada e convite ainda válido na primeira ativação |
+| `POST /v1/admin/enrollment` | Convite válido e identidade Google verificada; somente a própria conta ainda não ativada |
+| `POST /v1/admin/session` | Identidade Google verificada + TOTP, conta habilitada e convite ainda válido na primeira ativação |
 | `GET /v1/admin/overview` | Sessão MFA válida |
 | `POST /v1/admin/invitations` | Sessão MFA válida, confirmação no cliente e comando validado/idempotente |
 | `POST /v1/admin/lock` | Sessão MFA válida; encerra a própria sessão |

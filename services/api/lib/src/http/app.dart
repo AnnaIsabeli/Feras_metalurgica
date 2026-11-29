@@ -211,7 +211,7 @@ Handler buildHandler({
     );
     router.post('/v1/admin/session', (Request request) async {
       final user = await adminActor(request);
-      admin.fresh(user);
+      admin.eligible(user);
       final data = await readJson(request);
       if (data.length != 1 ||
           data['code'] is! String ||

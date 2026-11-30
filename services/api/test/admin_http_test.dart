@@ -68,6 +68,8 @@ void main() {
         '/v1/admin/enrollment',
         '/v1/admin/session',
         '/v1/admin/invitations',
+        '/v1/admin/users/00000000-0000-4000-8000-000000000001/access',
+        '/v1/admin/users/00000000-0000-4000-8000-000000000001/reset-mfa',
       ]) {
         expect((await handler(request(endpoint))).statusCode, 401);
         expect(

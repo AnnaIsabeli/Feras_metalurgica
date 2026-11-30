@@ -163,7 +163,8 @@ class AdminService {
         return <String, dynamic>{'error': 'locked'};
       }
       if (row['activated_at'] == null &&
-          !(row['enrollment_expires_at'] as DateTime).isAfter(now())) {
+          !((row['enrollment_expires_at'] as DateTime?)?.isAfter(now()) ??
+              false)) {
         return <String, dynamic>{'error': 'setup_expired'};
       }
       if (row['activated_at'] == null) {
@@ -205,15 +206,12 @@ class AdminService {
         parameters: {'counter': counter, 'id': actor.id},
       );
       await tx.execute(
-        Sql.named(
-          'DELETE FROM admin_sessions WHERE user_id=@id OR expires_at<now()',
-        ),
-        parameters: {'id': actor.id},
+        Sql.named('DELETE FROM admin_sessions WHERE expires_at<now()'),
       );
       final token = AdminCrypto.newSession();
       await tx.execute(
         Sql.named(
-          "INSERT INTO admin_sessions(token_hash,user_id,expires_at) VALUES(@hash,@id,now()+interval '5 minutes')",
+          "INSERT INTO admin_sessions(token_hash,user_id,expires_at) VALUES(@hash,@id,now()+interval '7 days')",
         ),
         parameters: {'hash': AdminCrypto.digest(token), 'id': actor.id},
       );
@@ -222,7 +220,7 @@ class AdminService {
         actor.id,
         row['activated_at'] == null ? 'mfa_activated' : 'session_opened',
       );
-      return <String, dynamic>{'session': token, 'expiresIn': 300};
+      return <String, dynamic>{'session': token, 'expiresIn': 604800};
     });
     switch (response['error']) {
       case 'invitation_expired':
@@ -307,7 +305,7 @@ class AdminService {
   Future<Map<String, dynamic>> overview(Principal actor, String? token) async {
     await authorize(actor, token);
     final users = await pool.execute(
-      '''SELECT u.id,u.email,u.display_name,u.role,u.seller_approved,EXISTS(SELECT 1 FROM admin_accounts a WHERE a.user_id=u.id AND a.enabled) AS admin_eligible FROM users u WHERE google_subject IS NOT NULL ORDER BY lower(email) LIMIT 100''',
+      '''SELECT u.id,u.email,u.display_name,u.role,u.seller_approved,(EXISTS(SELECT 1 FROM admin_accounts a WHERE a.user_id=u.id AND a.enabled) OR EXISTS(SELECT 1 FROM access_invitations i WHERE i.email=lower(u.email) AND i.role='admin' AND i.expires_at>now() AND (i.accepted_by IS NULL OR i.accepted_by=u.id) AND (i.invited_by IS NULL OR EXISTS(SELECT 1 FROM admin_accounts a WHERE a.user_id=i.invited_by AND a.enabled AND a.activated_at IS NOT NULL)))) AS admin_eligible,EXISTS(SELECT 1 FROM admin_accounts a WHERE a.user_id=u.id AND a.enabled AND a.activated_at IS NOT NULL) AS mfa_active FROM users u WHERE google_subject IS NOT NULL ORDER BY lower(email) LIMIT 100''',
     );
     final invitations = await pool.execute(
       "SELECT email,role,expires_at,accepted_by FROM access_invitations WHERE expires_at>now() ORDER BY created_at DESC LIMIT 100",
@@ -321,7 +319,23 @@ class AdminService {
         value is DateTime ? value.toUtc().toIso8601String() : value,
       ),
     );
+    final validity = await pool.execute(
+      Sql.named(
+        'SELECT expires_at FROM admin_sessions WHERE token_hash=@hash AND user_id=@id',
+      ),
+      parameters: {'hash': AdminCrypto.digest(token!), 'id': actor.id},
+    );
+    if (validity.isEmpty) {
+      throw const ApiError(
+        401,
+        'admin_session_required',
+        'Sessão administrativa encerrada.',
+      );
+    }
     return {
+      'expiresAt': (validity.single.first as DateTime)
+          .toUtc()
+          .toIso8601String(),
       'users': users.map(jsonRow).toList(),
       'invitations': invitations.map(jsonRow).toList(),
       'audit': audit.map(jsonRow).toList(),
@@ -488,6 +502,225 @@ class AdminService {
       );
       return result;
     });
+  }
+
+  Future<Map<String, dynamic>> manageUser(
+    Principal actor,
+    String? token,
+    String target,
+    Map<String, dynamic> data, {
+    bool resetMfa = false,
+  }) async {
+    eligible(actor);
+    final reason = data['reason'], command = data['commandId'];
+    final seller = data['seller'], administrator = data['admin'];
+    final allowed = resetMfa
+        ? {'reason', 'commandId'}
+        : {'reason', 'commandId', 'seller', 'admin'};
+    if (!Uuid.isValidUUID(fromString: target) ||
+        reason is! String ||
+        reason.trim().length < 8 ||
+        reason.length > 240 ||
+        command is! String ||
+        !Uuid.isValidUUID(fromString: command) ||
+        data.keys.any((k) => !allowed.contains(k)) ||
+        (!resetMfa && (seller is! bool || administrator is! bool))) {
+      throw const ApiError(
+        422,
+        'invalid_command',
+        'Informe os perfis e um motivo de 8 a 240 caracteres.',
+      );
+    }
+    // Avoid self-demotion/accidental lockout. Self MFA reset is allowed only
+    // following fresh MFA and creates a new, explicitly audited enrollment.
+    if (!resetMfa && target == actor.id) {
+      throw const ApiError(
+        422,
+        'self_change',
+        'Peça a outro administrador para alterar seus perfis.',
+      );
+    }
+    final hash = AdminCrypto.digest(
+      jsonEncode([
+        resetMfa ? 'resetMfa' : 'access',
+        target,
+        seller,
+        administrator,
+        reason.trim(),
+      ]),
+    );
+    return pool.runTx((tx) async {
+      await authorize(actor, token, recent: resetMfa, transaction: tx);
+      // Serialize changes and actor revocation so permissions cannot race a
+      // concurrent administrative command. No authentication secrets are read.
+      await tx.execute(
+        "SELECT pg_advisory_xact_lock(hashtext('orcex-admin-user-management'))",
+      );
+      final active = await tx.execute(
+        Sql.named(
+          'SELECT 1 FROM admin_accounts WHERE user_id=@id AND enabled AND activated_at IS NOT NULL FOR UPDATE',
+        ),
+        parameters: {'id': actor.id},
+      );
+      if (active.isEmpty) {
+        throw const ApiError(
+          403,
+          'admin_required',
+          'Acesso administrativo suspenso.',
+        );
+      }
+      await tx.execute(
+        Sql.named('SELECT pg_advisory_xact_lock(hashtext(@key))'),
+        parameters: {'key': 'admin-command:$command'},
+      );
+      final prior = await tx.execute(
+        Sql.named(
+          'SELECT actor_id,command_hash,after_state FROM admin_audit_events WHERE command_id=@id',
+        ),
+        parameters: {'id': command},
+      );
+      if (prior.isNotEmpty) {
+        if (prior.single[0] != actor.id || prior.single[1] != hash) {
+          throw const ApiError(
+            409,
+            'command_conflict',
+            'Identificador já utilizado em outra alteração.',
+          );
+        }
+        return Map<String, dynamic>.from(prior.single[2] as Map);
+      }
+      final rows = await tx.execute(
+        Sql.named(
+          'SELECT id,email,role,seller_approved FROM users WHERE id=@id AND google_subject IS NOT NULL FOR UPDATE',
+        ),
+        parameters: {'id': target},
+      );
+      if (rows.isEmpty) {
+        throw const ApiError(404, 'user_not_found', 'Usuário não encontrado.');
+      }
+      final row = rows.single.toColumnMap();
+      final email = (row['email'] as String).toLowerCase();
+      final accounts = await tx.execute(
+        Sql.named(
+          'SELECT enabled,activated_at FROM admin_accounts WHERE user_id=@id FOR UPDATE',
+        ),
+        parameters: {'id': target},
+      );
+      final invitations = await tx.execute(
+        Sql.named(
+          "SELECT 1 FROM access_invitations i WHERE email=@email AND role='admin' AND expires_at>now() AND (accepted_by IS NULL OR accepted_by=@id) AND (invited_by IS NULL OR EXISTS(SELECT 1 FROM admin_accounts a WHERE a.user_id=i.invited_by AND a.enabled AND a.activated_at IS NOT NULL))",
+        ),
+        parameters: {'email': email, 'id': target},
+      );
+      final hasAdmin =
+          (accounts.isNotEmpty && accounts.single[0] == true) ||
+          invitations.isNotEmpty;
+      if (resetMfa && (accounts.isEmpty || accounts.single[0] != true)) {
+        throw const ApiError(
+          409,
+          'mfa_not_configured',
+          'Esta conta ainda não possui autenticador para redefinir.',
+        );
+      }
+      if (resetMfa || administrator != hasAdmin) {
+        await authorize(actor, token, recent: true, transaction: tx);
+      }
+      final before = {
+        'seller': row['role'] == 'seller' && row['seller_approved'] == true,
+        'admin': hasAdmin,
+      };
+      if (resetMfa || (administrator == true && !hasAdmin)) {
+        if (accounts.isNotEmpty) {
+          await tx.execute(
+            Sql.named(
+              "UPDATE admin_accounts SET enabled=true,activated_at=NULL,totp_encrypted='reset_requires_enrollment',enrollment_expires_at=NULL,last_counter=-1,failed_attempts=0,blocked_until=NULL WHERE user_id=@id",
+            ),
+            parameters: {'id': target},
+          );
+        }
+        await tx.execute(
+          Sql.named('DELETE FROM admin_sessions WHERE user_id=@id'),
+          parameters: {'id': target},
+        );
+        await tx.execute(
+          Sql.named(
+            "INSERT INTO access_invitations(email,role,invited_by,reason,expires_at,accepted_by) VALUES(@email,'admin',@actor,@reason,now()+interval '7 days',@target) ON CONFLICT(email,role) DO UPDATE SET invited_by=EXCLUDED.invited_by,reason=EXCLUDED.reason,expires_at=EXCLUDED.expires_at,accepted_by=EXCLUDED.accepted_by,created_at=now()",
+          ),
+          parameters: {
+            'email': email,
+            'actor': target == actor.id ? null : actor.id,
+            'reason': reason.trim(),
+            'target': target,
+          },
+        );
+      } else if (administrator == false && hasAdmin) {
+        await tx.execute(
+          Sql.named(
+            'UPDATE admin_accounts SET enabled=false WHERE user_id=@id',
+          ),
+          parameters: {'id': target},
+        );
+        await tx.execute(
+          Sql.named('DELETE FROM admin_sessions WHERE user_id=@id'),
+          parameters: {'id': target},
+        );
+        await tx.execute(
+          Sql.named(
+            "UPDATE access_invitations SET expires_at=now() WHERE email=@email AND role='admin'",
+          ),
+          parameters: {'email': email},
+        );
+      }
+      if (!resetMfa) {
+        await tx.execute(
+          Sql.named(
+            'UPDATE users SET role=@role,seller_approved=@approved WHERE id=@id',
+          ),
+          parameters: {
+            'role': seller == true ? 'seller' : 'buyer',
+            'approved': seller,
+            'id': target,
+          },
+        );
+        // An old seller invitation must not silently re-grant access at login.
+        await tx.execute(
+          Sql.named(
+            "UPDATE access_invitations SET expires_at=now() WHERE email=@email AND role='seller'",
+          ),
+          parameters: {'email': email},
+        );
+      }
+      final result = <String, dynamic>{
+        'id': target,
+        'seller': resetMfa ? before['seller'] : seller,
+        'admin': resetMfa ? true : administrator,
+        'mfaReset': resetMfa,
+      };
+      await _audit(
+        tx,
+        actor.id,
+        resetMfa ? 'mfa_reset' : 'access_changed',
+        target: target,
+        reason: reason.trim(),
+        before: before,
+        after: result,
+        command: command,
+        hash: hash,
+      );
+      return result;
+    });
+  }
+
+  /// Possession of an opaque grant is sufficient to revoke that grant only.
+  /// Logout remains effective even after the separate app login has expired.
+  Future<void> revokeSession(String? token) async {
+    if (token == null || !RegExp(r'^[A-Za-z0-9_-]{43}$').hasMatch(token)) {
+      return;
+    }
+    await pool.execute(
+      Sql.named('DELETE FROM admin_sessions WHERE token_hash=@hash'),
+      parameters: {'hash': AdminCrypto.digest(token)},
+    );
   }
 
   Future<void> lock(Principal actor, String? token) async {

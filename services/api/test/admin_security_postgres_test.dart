@@ -166,9 +166,146 @@ void main() {
       },
     );
     test(
+      'user list profile changes are audited, idempotent and revoke grants immediately',
+      () async {
+        final token = await unlock();
+        final command = const Uuid().v4();
+        final data = {
+          'seller': true,
+          'admin': true,
+          'reason': 'Autorizar integrante da equipe',
+          'commandId': command,
+        };
+        await service.manageUser(owner, token, buyerId, data);
+        await service.manageUser(owner, token, buyerId, data);
+        final target = (await PostgresGoogleAccountRepository(
+          pool,
+        ).resolve(subject: 'test-$buyerId', email: buyerEmail, name: 'Test'))!;
+        expect(target.sellerApproved, isTrue);
+        expect(target.adminEligible, isTrue);
+        expect(
+          (await service.overview(owner, token))['users'],
+          contains(
+            isA<Map>()
+                .having((u) => u['id'], 'id', buyerId)
+                .having((u) => u['admin_eligible'], 'admin', true),
+          ),
+        );
+        await service.manageUser(owner, token, buyerId, {
+          'seller': false,
+          'admin': false,
+          'reason': 'Revogar acesso da equipe',
+          'commandId': const Uuid().v4(),
+        });
+        final revoked = (await PostgresGoogleAccountRepository(
+          pool,
+        ).resolve(subject: 'test-$buyerId', email: buyerEmail, name: 'Test'))!;
+        expect(revoked.sellerApproved, isFalse);
+        expect(revoked.adminEligible, isFalse);
+        await expectLater(
+          service.manageUser(owner, token, owner.id, data),
+          throwsA(error('self_change')),
+        );
+        await pool.execute(
+          Sql.named(
+            "UPDATE admin_sessions SET created_at=now()-interval '3 minutes' WHERE user_id=@id",
+          ),
+          parameters: {'id': owner.id},
+        );
+        await expectLater(
+          service.manageUser(owner, token, buyerId, {
+            'seller': false,
+            'admin': true,
+            'reason': 'Exigir confirmacao recente',
+            'commandId': const Uuid().v4(),
+          }),
+          throwsA(error('admin_session_required')),
+        );
+      },
+    );
+    test(
+      'MFA reset requires recent confirmation, revokes target sessions and permits own new enrollment',
+      () async {
+        final token = await unlock();
+        await pool.execute(
+          Sql.named(
+            'INSERT INTO admin_accounts(user_id,totp_encrypted,activated_at) VALUES(@id,@secret,now())',
+          ),
+          parameters: {
+            'id': buyerId,
+            'secret': await crypto.encryptSecret(buyerId, secret),
+          },
+        );
+        final target = Principal(
+          buyerId,
+          UserRole.buyer,
+          adminEligible: true,
+          googleVerified: true,
+        );
+        final targetToken =
+            (await service.unlock(target, lastCode))['session'] as String;
+        await pool.execute(
+          Sql.named(
+            "UPDATE admin_sessions SET created_at=now()-interval '3 minutes' WHERE user_id=@id",
+          ),
+          parameters: {'id': owner.id},
+        );
+        final data = {
+          'reason': 'Redefinicao solicitada pelo usuario',
+          'commandId': const Uuid().v4(),
+        };
+        await expectLater(
+          service.manageUser(owner, token, buyerId, data, resetMfa: true),
+          throwsA(error('admin_session_required')),
+        );
+        await pool.execute(
+          Sql.named(
+            'UPDATE admin_sessions SET created_at=now() WHERE user_id=@id',
+          ),
+          parameters: {'id': owner.id},
+        );
+        await service.manageUser(owner, token, buyerId, data, resetMfa: true);
+        await expectLater(
+          service.overview(target, targetToken),
+          throwsA(error('admin_session_required')),
+        );
+        await expectLater(
+          service.unlock(target, lastCode),
+          throwsA(error('setup_expired')),
+        );
+        expect((await service.enroll(target))['otpauthUri'], isA<String>());
+        // Self reset cannot strand the last administrator: it creates a new,
+        // explicit enrollment while preserving the linked Google identity.
+        await service.manageUser(owner, token, owner.id, {
+          'reason': 'Trocar meu proprio autenticador',
+          'commandId': const Uuid().v4(),
+        }, resetMfa: true);
+        await expectLater(
+          service.overview(owner, token),
+          throwsA(error('admin_session_required')),
+        );
+        expect((await service.enroll(owner))['otpauthUri'], isA<String>());
+      },
+    );
+    test(
       'MFA codes are one-time, sessions hashed, expiring, user bound and revocable',
       () async {
         final token = await unlock();
+        final lifetime = await pool.execute(
+          Sql.named(
+            "SELECT extract(epoch from expires_at-created_at)::int FROM admin_sessions WHERE user_id=@id",
+          ),
+          parameters: {'id': owner.id},
+        );
+        expect(lifetime.single.first, 604800);
+        await pool.execute(
+          Sql.named(
+            "UPDATE admin_sessions SET created_at=now()-interval '6 days',expires_at=now()+interval '1 day' WHERE user_id=@id",
+          ),
+          parameters: {'id': owner.id},
+        );
+        await service.overview(owner, token);
+
         final stored = (await pool.execute(
           Sql.named('SELECT token_hash FROM admin_sessions WHERE user_id=@id'),
           parameters: {'id': owner.id},

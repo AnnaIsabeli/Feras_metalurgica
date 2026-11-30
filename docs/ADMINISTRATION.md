@@ -7,7 +7,7 @@ O painel é acessível em **Conta → Administração**, no domínio público. N
 1. Um administrador autenticado informa e-mail Google, perfil e motivo, e confirma a autorização.
 2. Vendedor já cadastrado recebe a permissão imediatamente. Para uma conta ainda ausente, a autorização é aplicada no primeiro login Google com o e-mail confirmado. A autorização pendente expira em sete dias. O painel não envia e-mails automaticamente.
 3. Administrador convidado entra com sua própria conta e configura seu próprio autenticador. O convite sozinho não libera o painel.
-4. Token Google válido + código TOTP liberam uma sessão administrativa de cinco minutos. Convites de administrador exigem que essa confirmação tenha ocorrido nos últimos dois minutos.
+4. Token Google válido + código TOTP liberam uma sessão administrativa de sete dias. Convites de administrador exigem que essa confirmação tenha ocorrido nos últimos dois minutos.
 
 ## Tokens Google no Android
 
@@ -15,7 +15,7 @@ O Google pode reutilizar um ID token ainda válido após o usuário selecionar a
 A data de emissão (`iat`) não comprova um novo login interativo. A API verifica
 assinatura, emissor, audiência, apresentador autorizado e expiração do token.
 A confirmação recente da administração é feita pelo TOTP, com proteção contra
-reutilização, sessão de cinco minutos e janela de dois minutos para convidar admins.
+reutilização, sessão de sete dias e janela de dois minutos para convidar admins.
 O cadastro inicial continua exigindo convite válido e confirmação do novo TOTP.
 
 ## Proteções
@@ -24,7 +24,7 @@ O cadastro inicial continua exigindo convite válido e confirmação do novo TOT
 - Segundo fator individual RFC6238, 30 segundos, seis dígitos, tolerância de um passo e proteção contra reutilização.
 - Segredos TOTP criptografados com AES-256-GCM e identificador da conta como dados autenticados. A chave mestra não fica no banco ou Git.
 - Cinco tentativas inválidas bloqueiam novos desbloqueios por quinze minutos; sessões têm limite de requisições e expiração no servidor.
-- Token administrativo aleatório de 256 bits, armazenado apenas por hash no banco e apenas em memória na interface. Exige também o token Google da mesma conta.
+- Token administrativo aleatório de 256 bits, armazenado apenas por hash no banco e no armazenamento criptografado do Android ou em cookie Secure/HttpOnly/SameSite=Strict no site. Exige também uma sessão autenticada da mesma conta.
 - Autorização de alterações dentro de transação, verificação de administrador ativo, parâmetros SQL, campos permitidos, identificador idempotente e auditoria.
 - Nada de cookies administrativos ou tokens em URL/localStorage. Respostas não devem ser armazenadas em cache. Origem administrativa do navegador limitada a `https://orcex.shop`.
 - Configuração do autenticador só é entregue ao próprio convidado, com prazo de dez minutos. Depois de ativada, o segredo não pode ser recuperado/resetado pelo endpoint público.
@@ -64,3 +64,17 @@ Todos exigem Google verificado; os acessos são revalidados no servidor.
 `admin_crypto_test.dart` cobre os vetores SHA1 do RFC6238 e integridade/vínculo da criptografia. `admin_security_postgres_test.dart` cobre negação de acesso, reutilização/bloqueio de códigos, expiração/revogação de sessão, isolamento entre contas, convites e ativação individual. `admin_http_test.dart` cobre acesso público sem credenciais, vendedor, ausência de MFA, origem e recurso desligado. Os testes Flutter verificam confirmação antes de enviar autorização e remoção do painel ao expirar a sessão.
 
 MFA reduz riscos de credencial roubada, mas TOTP pode ser alvo de phishing. Ninguém deve informar códigos em mensagens ou aprovar acessos sem conferir o e-mail e o motivo. Passkeys, recuperação autônoma e remoção de administradores pelo painel não fazem parte desta entrega.
+
+## Sessões de acesso
+
+Login no Android e no site permanece por até dez minutos, inclusive ao reabrir. O servidor valida um envelope assinado com finalidade própria e prazo absoluto, além de verificar a identidade Google e recarregar permissões. Uma sessão curta não pode renovar a si mesma; o prazo também é limitado à validade do token Google. Tokens não ficam no armazenamento JavaScript do navegador.
+
+A liberação MFA dura sete dias por aparelho/navegador e conta, exigindo novo login após os dez minutos sem pedir TOTP novamente nesse período. Navegar para outra tela não revoga a liberação. Sair explicitamente remove a sessão local/cookie e revoga a liberação administrativa; Bloquear administração revoga apenas a liberação MFA. Sessões administrativas anteriores mantêm seu prazo original; a nova duração vale para novos desbloqueios. Convites de administrador continuam exigindo confirmação MFA nos últimos dois minutos.
+
+## Usuários cadastrados
+
+A lista permite buscar nome/e-mail e editar os perfis de vendedor e administrador. Cada alteração tem motivo obrigatório, confirmação, comando idempotente e auditoria. Remover um perfil revoga sessões administrativas e/ou convites antigos quando aplicável; ninguém altera os próprios perfis pelo painel. Autorizar/revogar administrador e redefinir MFA exigem uma confirmação TOTP nova e autorização administrativa criada nos últimos dois minutos.
+
+Redefinir MFA não revela o segredo anterior: ele é invalidado, todas as liberações do destinatário são revogadas e uma nova configuração pessoal é autorizada por sete dias. A identidade Google, os orçamentos e o histórico permanecem. Na redefinição do próprio MFA, o vínculo de recuperação é emitido sem depender do autenticador que acabou de ser invalidado, e o administrador responsável continua identificado na auditoria.
+
+Endpoints: `POST /v1/admin/users/:id/access` e `POST /v1/admin/users/:id/reset-mfa`. Ambos exigem identidade verificada, liberação MFA válida, motivo, comando UUID e validação de acesso no servidor. Não aceitam e-mail arbitrário para escolher uma conta existente.

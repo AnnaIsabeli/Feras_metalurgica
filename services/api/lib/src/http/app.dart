@@ -1,4 +1,5 @@
 import 'dart:convert';
+import '../auth/app_sessions.dart';
 import '../admin/admin_service.dart';
 import '../documents/quote_pdf_service.dart';
 import 'package:shelf/shelf.dart';
@@ -19,16 +20,42 @@ Handler buildHandler({
   required QuoteService quotes,
   PricingService? pricings,
   AdminService? admin,
+  AppSessions? sessions,
   QuotePdfService? pdfs,
   required IdentityVerifier identity,
   required Future<void> Function() checkDatabase,
   required String allowedOrigin,
 }) {
-  Future<Principal> actor(Request request) async {
+  String? cookie(Request request, String name) {
+    for (final part in (request.headers['cookie'] ?? '').split(';')) {
+      final pair = part.trim();
+      if (pair.startsWith('$name=')) return pair.substring(name.length + 1);
+    }
+    return null;
+  }
+
+  bool browser(Request request) =>
+      request.headers['x-orcex-browser'] == '1' ||
+      request.headers.containsKey('origin') ||
+      cookie(request, '__Host-orcex-login') != null;
+  String? accessToken(Request request) {
     final header = request.headers['authorization'];
-    final principal = header != null && header.startsWith('Bearer ')
-        ? await identity.verify(header.substring(7))
-        : null;
+    return header != null && header.startsWith('Bearer ')
+        ? header.substring(7)
+        : cookie(request, '__Host-orcex-login');
+  }
+
+  String? adminToken(Request request) =>
+      request.headers['x-admin-session'] ??
+      cookie(request, '__Host-orcex-admin');
+  String sessionCookie(String name, String value, int seconds) =>
+      '$name=$value; Path=/; Max-Age=$seconds; Secure; HttpOnly; SameSite=Strict';
+  Future<Principal> actor(Request request) async {
+    var token = accessToken(request);
+    if (token != null && token.startsWith('orcex.')) {
+      token = sessions?.read(token)?['google'] as String?;
+    }
+    final principal = token == null ? null : await identity.verify(token);
     if (principal == null) {
       throw const ApiError(401, 'unauthorized', 'Autenticação necessária.');
     }
@@ -203,6 +230,82 @@ Handler buildHandler({
     });
   }
 
+  if (sessions != null) {
+    router.post('/v1/session', (Request request) async {
+      final raw = accessToken(request);
+      // A short app session cannot renew itself or stretch the deadline.
+      if (raw == null || raw.startsWith('orcex.')) {
+        throw const ApiError(
+          401,
+          'unauthorized',
+          'Entre novamente com Google.',
+        );
+      }
+      final user = await actor(request);
+      if (!user.googleVerified) {
+        throw const ApiError(401, 'unauthorized', 'Entre com Google.');
+      }
+      final issued = sessions.issue(raw);
+      final response = jsonResponse(201, {
+        ...issued,
+        if (browser(request)) 'token': 'cookie-session',
+        'userId': user.id,
+        'seller': user.role == UserRole.seller && user.sellerApproved,
+      });
+      return browser(request)
+          ? response.change(
+              headers: {
+                'set-cookie': sessionCookie(
+                  '__Host-orcex-login',
+                  issued['token'] as String,
+                  DateTime.parse(
+                    issued['expiresAt'] as String,
+                  ).difference(DateTime.now()).inSeconds,
+                ),
+              },
+            )
+          : response;
+    });
+    router.get('/v1/session', (Request request) async {
+      final saved = sessions.read(accessToken(request));
+      if (saved == null) {
+        throw const ApiError(401, 'unauthorized', 'Sessão expirada.');
+      }
+      final user = await actor(request);
+      final claims =
+          jsonDecode(
+                utf8.decode(
+                  base64Url.decode(
+                    base64Url.normalize(
+                      (saved['google'] as String).split('.')[1],
+                    ),
+                  ),
+                ),
+              )
+              as Map;
+      return jsonResponse(200, {
+        'token': browser(request) ? 'cookie-session' : accessToken(request),
+        'expiresAt': saved['expiresAt'],
+        'userId': user.id,
+        'name': claims['name'] ?? '',
+        'email': claims['email'] ?? '',
+        'photoUrl': claims['picture'],
+        'seller': user.role == UserRole.seller && user.sellerApproved,
+      });
+    });
+    router.post('/v1/session/logout', (Request request) async {
+      if (admin != null) await admin.revokeSession(adminToken(request));
+      return jsonResponse(200, {'loggedOut': true}).change(
+        headers: {
+          'set-cookie': [
+            sessionCookie('__Host-orcex-login', '', 0),
+            sessionCookie('__Host-orcex-admin', '', 0),
+          ],
+        },
+      );
+    });
+  }
+
   if (admin != null) {
     router.post(
       '/v1/admin/enrollment',
@@ -222,19 +325,28 @@ Handler buildHandler({
           'Informe os seis dígitos do autenticador.',
         );
       }
-      return jsonResponse(
-        201,
-        await admin.unlock(user, data['code'] as String),
-      );
+      final unlocked = await admin.unlock(user, data['code'] as String);
+      final response = jsonResponse(201, {
+        ...unlocked,
+        if (browser(request)) 'session': 'cookie-session',
+      });
+      return browser(request)
+          ? response.change(
+              headers: {
+                'set-cookie': sessionCookie(
+                  '__Host-orcex-admin',
+                  unlocked['session'] as String,
+                  unlocked['expiresIn'] as int,
+                ),
+              },
+            )
+          : response;
     });
     router.get(
       '/v1/admin/overview',
       (Request request) async => jsonResponse(
         200,
-        await admin.overview(
-          await adminActor(request),
-          request.headers['x-admin-session'],
-        ),
+        await admin.overview(await adminActor(request), adminToken(request)),
       ),
     );
     router.post('/v1/admin/invitations', (Request request) async {
@@ -242,19 +354,39 @@ Handler buildHandler({
       admin.eligible(user);
       return jsonResponse(
         201,
-        await admin.invite(
-          user,
-          request.headers['x-admin-session'],
-          await readJson(request),
-        ),
+        await admin.invite(user, adminToken(request), await readJson(request)),
       );
     });
+    router.post(
+      '/v1/admin/users/<id>/access',
+      (Request request, String id) async => jsonResponse(
+        200,
+        await admin.manageUser(
+          await adminActor(request),
+          adminToken(request),
+          id,
+          await readJson(request),
+        ),
+      ),
+    );
+    router.post(
+      '/v1/admin/users/<id>/reset-mfa',
+      (Request request, String id) async => jsonResponse(
+        200,
+        await admin.manageUser(
+          await adminActor(request),
+          adminToken(request),
+          id,
+          await readJson(request),
+          resetMfa: true,
+        ),
+      ),
+    );
     router.post('/v1/admin/lock', (Request request) async {
-      await admin.lock(
-        await adminActor(request),
-        request.headers['x-admin-session'],
+      await admin.lock(await adminActor(request), adminToken(request));
+      return jsonResponse(200, {'locked': true}).change(
+        headers: {'set-cookie': sessionCookie('__Host-orcex-admin', '', 0)},
       );
-      return jsonResponse(200, {'locked': true});
     });
   }
 
@@ -275,7 +407,7 @@ Handler buildHandler({
       'vary': 'Origin',
       'access-control-allow-methods': 'GET, POST, OPTIONS',
       'access-control-allow-headers':
-          'Authorization, Content-Type, X-Admin-Session',
+          'Authorization, Content-Type, X-Admin-Session, X-Orcex-Browser',
       'access-control-expose-headers': 'Content-Disposition',
     };
     Response response;

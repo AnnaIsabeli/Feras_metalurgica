@@ -205,15 +205,12 @@ class AdminService {
         parameters: {'counter': counter, 'id': actor.id},
       );
       await tx.execute(
-        Sql.named(
-          'DELETE FROM admin_sessions WHERE user_id=@id OR expires_at<now()',
-        ),
-        parameters: {'id': actor.id},
+        Sql.named('DELETE FROM admin_sessions WHERE expires_at<now()'),
       );
       final token = AdminCrypto.newSession();
       await tx.execute(
         Sql.named(
-          "INSERT INTO admin_sessions(token_hash,user_id,expires_at) VALUES(@hash,@id,now()+interval '5 minutes')",
+          "INSERT INTO admin_sessions(token_hash,user_id,expires_at) VALUES(@hash,@id,now()+interval '7 days')",
         ),
         parameters: {'hash': AdminCrypto.digest(token), 'id': actor.id},
       );
@@ -222,7 +219,7 @@ class AdminService {
         actor.id,
         row['activated_at'] == null ? 'mfa_activated' : 'session_opened',
       );
-      return <String, dynamic>{'session': token, 'expiresIn': 300};
+      return <String, dynamic>{'session': token, 'expiresIn': 604800};
     });
     switch (response['error']) {
       case 'invitation_expired':
@@ -321,7 +318,16 @@ class AdminService {
         value is DateTime ? value.toUtc().toIso8601String() : value,
       ),
     );
+    final validity = await pool.execute(
+      Sql.named(
+        'SELECT expires_at FROM admin_sessions WHERE token_hash=@hash AND user_id=@id',
+      ),
+      parameters: {'hash': AdminCrypto.digest(token!), 'id': actor.id},
+    );
     return {
+      'expiresAt': (validity.single.first as DateTime)
+          .toUtc()
+          .toIso8601String(),
       'users': users.map(jsonRow).toList(),
       'invitations': invitations.map(jsonRow).toList(),
       'audit': audit.map(jsonRow).toList(),

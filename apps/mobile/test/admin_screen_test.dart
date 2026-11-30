@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:fera_mobile/core/api_client.dart';
 import 'package:fera_mobile/features/admin/admin_screen.dart';
 import 'package:flutter/material.dart';
@@ -11,9 +12,11 @@ class FakeAdminServer {
   Future<http.Response> handle(http.Request request) async {
     expect(request.headers['authorization'], 'Bearer owner-google');
     Object result = {};
-    if (request.url.path == '/v1/admin/session') {
+    if (request.url.path == '/v1/me') {
+      result = {'id': 'owner-id'};
+    } else if (request.url.path == '/v1/admin/session') {
       expect(jsonDecode(request.body), {'code': '123456'});
-      result = {'session': List.filled(43, 'a').join(), 'expiresIn': 300};
+      result = {'session': List.filled(43, 'a').join(), 'expiresIn': 604800};
     } else {
       expect(request.headers['x-admin-session'], List.filled(43, 'a').join());
       if (request.url.path == '/v1/admin/overview') {
@@ -55,6 +58,7 @@ Future<void> unlock(WidgetTester tester) async {
 }
 
 void main() {
+  setUp(() => FlutterSecureStorage.setMockInitialValues({}));
   testWidgets(
     'permissions cannot be submitted before MFA or before confirmation',
     (tester) async {
@@ -89,10 +93,27 @@ void main() {
     await open(tester, server);
     await unlock(tester);
     expect(find.text('Gerenciar acessos'), findsOneWidget);
-    await tester.pump(const Duration(minutes: 5));
+    await tester.pump(const Duration(days: 7));
     await tester.pumpAndSettle();
     expect(find.text('Gerenciar acessos'), findsNothing);
     expect(find.text('Confirme seu acesso'), findsOneWidget);
     expect(find.text('Revisar autorização'), findsNothing);
   });
+  testWidgets(
+    'closing and reopening admin restores grant; explicit lock removes it',
+    (tester) async {
+      final server = FakeAdminServer();
+      await open(tester, server);
+      await unlock(tester);
+      await tester.pumpWidget(const SizedBox());
+      await tester.pumpAndSettle();
+      await open(tester, server);
+      expect(find.text('Gerenciar acessos'), findsOneWidget);
+      await tester.tap(find.byTooltip('Bloquear administração'));
+      await tester.pumpAndSettle();
+      await tester.pumpWidget(const SizedBox());
+      await open(tester, server);
+      expect(find.text('Confirme seu acesso'), findsOneWidget);
+    },
+  );
 }

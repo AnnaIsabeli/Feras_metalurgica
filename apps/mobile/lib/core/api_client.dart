@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:typed_data';
+import 'package:flutter/foundation.dart';
 
 import 'package:http/http.dart' as http;
 
@@ -49,7 +50,8 @@ class ApiClient {
       final request = http.Request(method, Uri.parse('$baseUrl$path'));
       request.headers.addAll(headers);
       request.headers.addAll({
-        'authorization': 'Bearer $token',
+        if (token != 'cookie-session') 'authorization': 'Bearer $token',
+        if (kIsWeb) 'x-orcex-browser': '1',
         'content-type': 'application/json',
       });
       if (body != null) request.body = jsonEncode(body);
@@ -78,7 +80,10 @@ class ApiClient {
   Future<QuotePdfDownload> getPdf(String path) async {
     try {
       final request = http.Request('GET', Uri.parse('$baseUrl$path'));
-      request.headers['authorization'] = 'Bearer $token';
+      if (token != 'cookie-session') {
+        request.headers['authorization'] = 'Bearer $token';
+      }
+      if (kIsWeb) request.headers['x-orcex-browser'] = '1';
       final response = await http.Response.fromStream(
         await _client.send(request).timeout(const Duration(seconds: 30)),
       ).timeout(const Duration(seconds: 30));

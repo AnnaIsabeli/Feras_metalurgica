@@ -169,6 +169,21 @@ void main() {
       'MFA codes are one-time, sessions hashed, expiring, user bound and revocable',
       () async {
         final token = await unlock();
+        final lifetime = await pool.execute(
+          Sql.named(
+            "SELECT extract(epoch from expires_at-created_at)::int FROM admin_sessions WHERE user_id=@id",
+          ),
+          parameters: {'id': owner.id},
+        );
+        expect(lifetime.single.first, 604800);
+        await pool.execute(
+          Sql.named(
+            "UPDATE admin_sessions SET created_at=now()-interval '6 days',expires_at=now()+interval '1 day' WHERE user_id=@id",
+          ),
+          parameters: {'id': owner.id},
+        );
+        await service.overview(owner, token);
+
         final stored = (await pool.execute(
           Sql.named('SELECT token_hash FROM admin_sessions WHERE user_id=@id'),
           parameters: {'id': owner.id},

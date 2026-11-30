@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'package:fera_api/src/auth/app_sessions.dart';
 import 'dart:convert';
 import 'package:fera_api/src/admin/admin_crypto.dart';
 import 'package:fera_api/src/admin/admin_service.dart';
@@ -38,6 +39,7 @@ Future<void> main() async {
     );
   }
   final handler = buildHandler(
+    sessions: adminKey == null ? null : AppSessions(base64.decode(adminKey)),
     admin: adminKey == null
         ? null
         : AdminService(pool, AdminCrypto(base64.decode(adminKey))),

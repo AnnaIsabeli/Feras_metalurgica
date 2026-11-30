@@ -1,11 +1,11 @@
 import 'dart:async';
-import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:google_sign_in/google_sign_in.dart';
 import '../../core/api_client.dart';
 import '../../core/api_endpoint.dart';
 import '../../core/user_profile.dart';
+import '../../core/session_store.dart';
 import 'login_presentation.dart';
 import 'google_button_stub.dart'
     if (dart.library.js_interop) 'google_button_web.dart';
@@ -18,7 +18,10 @@ class GoogleLoginScreen extends StatefulWidget {
   State<GoogleLoginScreen> createState() => _GoogleLoginScreenState();
 }
 
-class _GoogleLoginScreenState extends State<GoogleLoginScreen> {
+class _GoogleLoginScreenState extends State<GoogleLoginScreen>
+    with WidgetsBindingObserver {
+  Timer? sessionExpiry;
+  DateTime? sessionExpiresAt;
   static Future<void>? initialization;
   StreamSubscription<GoogleSignInAuthenticationEvent>? subscription;
   bool ready = false;
@@ -27,6 +30,7 @@ class _GoogleLoginScreenState extends State<GoogleLoginScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     unawaited(initialize());
   }
 
@@ -52,6 +56,7 @@ class _GoogleLoginScreenState extends State<GoogleLoginScreen> {
         }, onError: (Object _) => showSignInError());
       }
       setState(() => ready = true);
+      await restore();
     } catch (_) {
       if (mounted) {
         setState(
@@ -97,7 +102,6 @@ class _GoogleLoginScreenState extends State<GoogleLoginScreen> {
       error = null;
     });
     ApiClient? api;
-    Timer? expiry;
     try {
       final token = user.authentication.idToken;
       if (token == null) {
@@ -108,26 +112,12 @@ class _GoogleLoginScreenState extends State<GoogleLoginScreen> {
       api = ApiClient(baseUrl: apiBaseUrl(authenticated: true), token: token);
       final me = await api.get('/v1/me');
       if (!mounted) return;
-      final claims =
-          jsonDecode(
-                utf8.decode(
-                  base64Url.decode(base64Url.normalize(token.split('.')[1])),
-                ),
-              )
-              as Map;
-      final remaining =
-          DateTime.fromMillisecondsSinceEpoch(
-            (claims['exp'] as int) * 1000,
-          ).difference(DateTime.now()) -
-          const Duration(seconds: 30);
-      if (remaining.isNegative) {
-        throw const ApiException('Sessão expirada. Entre novamente.');
-      }
-      expiry = Timer(remaining, () {
-        if (mounted) Navigator.of(context).popUntil((route) => route.isFirst);
-      });
+      final issued = await api.post('/v1/session', {});
+      final expiresAt = DateTime.parse(issued['expiresAt'] as String);
+      await SessionStore.write('orcex.login', issued);
+      armExpiry(expiresAt);
       await widget.onAuthenticated(
-        token,
+        issued['token'] as String,
         me['role'] == 'seller' && me['sellerApproved'] == true,
         UserProfile(
           name: user.displayName ?? '',
@@ -144,19 +134,95 @@ class _GoogleLoginScreenState extends State<GoogleLoginScreen> {
         );
       }
     } finally {
-      expiry?.cancel();
+      sessionExpiry?.cancel();
+      sessionExpiresAt = null;
+      await SessionStore.delete('orcex.login');
       api?.close();
       try {
         await GoogleSignIn.instance.signOut();
       } catch (_) {
-        /* Session remains memory-only. */
+        /* Local session has already been cleared. */
       }
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  void armExpiry(DateTime expiresAt) {
+    if (!DateTime.now().isBefore(expiresAt)) {
+      throw const ApiException('Sessão expirada. Entre novamente.');
+    }
+    sessionExpiresAt = expiresAt;
+    sessionExpiry?.cancel();
+    sessionExpiry = Timer(expiresAt.difference(DateTime.now()), expire);
+  }
+
+  void expire() {
+    unawaited(SessionStore.delete('orcex.login'));
+    if (mounted) Navigator.of(context).popUntil((route) => route.isFirst);
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed &&
+        sessionExpiresAt != null &&
+        !DateTime.now().isBefore(sessionExpiresAt!)) {
+      expire();
+    }
+  }
+
+  Future<void> restore() async {
+    ApiClient? api;
+    setState(() => busy = true);
+    try {
+      final local = kIsWeb ? null : await SessionStore.read('orcex.login');
+      if (!kIsWeb && local == null) return;
+      api = ApiClient(
+        baseUrl: apiBaseUrl(authenticated: true),
+        token: kIsWeb ? 'cookie-session' : local!['token'] as String,
+      );
+      final saved = await api.get('/v1/session');
+      final token = saved['token'] as String;
+      if (!mounted) return;
+      armExpiry(DateTime.parse(saved['expiresAt'] as String));
+      await widget.onAuthenticated(
+        token,
+        saved['seller'] == true,
+        UserProfile(
+          name: saved['name'] as String,
+          email: saved['email'] as String,
+          photoUrl: saved['photoUrl'] as String?,
+        ),
+      );
+      await SessionStore.delete('orcex.login');
+    } on ApiException catch (e) {
+      if (e.status == 401 || e.status == 403) {
+        await SessionStore.delete('orcex.login');
+      }
+      if (mounted && e.status != 401) {
+        setState(
+          () =>
+              error = 'Não foi possível restaurar sua sessão. Entre novamente.',
+        );
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(
+          () =>
+              error = 'Não foi possível restaurar sua sessão. Entre novamente.',
+        );
+      }
+    } finally {
+      sessionExpiry?.cancel();
+      sessionExpiresAt = null;
+      api?.close();
       if (mounted) setState(() => busy = false);
     }
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    sessionExpiry?.cancel();
     unawaited(subscription?.cancel());
     super.dispose();
   }

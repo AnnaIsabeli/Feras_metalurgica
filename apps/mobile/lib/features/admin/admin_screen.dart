@@ -1,9 +1,11 @@
 import 'dart:async';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 import 'package:uuid/uuid.dart';
 import '../../core/api_client.dart';
+import '../../core/session_store.dart';
 
 class AdminScreen extends StatefulWidget {
   const AdminScreen({super.key, required this.api});
@@ -18,6 +20,7 @@ class _AdminScreenState extends State<AdminScreen> with WidgetsBindingObserver {
   final _reason = TextEditingController();
   final _form = GlobalKey<FormState>();
   String _role = 'seller';
+  String? _userId;
   String? _session, _error, _notice, _setupUri, _manualKey;
   String? _pendingCommand;
   String? _commandPayload;
@@ -25,15 +28,20 @@ class _AdminScreenState extends State<AdminScreen> with WidgetsBindingObserver {
   Map<String, dynamic>? _data;
   bool _busy = false;
   Timer? _expiry;
-  Map<String, String> get _headers => {'x-admin-session': _session!};
+  Map<String, String> get _headers =>
+      kIsWeb ? {} : {'x-admin-session': _session!};
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    unawaited(_restore());
   }
 
   void _clear({String? message}) {
     _expiry?.cancel();
+    if (_userId != null) {
+      unawaited(SessionStore.delete(SessionStore.adminKey(_userId!)));
+    }
     _session = null;
     _data = null;
     _expiresAt = null;
@@ -60,15 +68,6 @@ class _AdminScreenState extends State<AdminScreen> with WidgetsBindingObserver {
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _expiry?.cancel();
-    final session = _session;
-    if (session != null) {
-      unawaited(
-        widget.api
-            .post('/v1/admin/lock', {}, headers: {'x-admin-session': session})
-            .then<void>((_) {})
-            .catchError((Object _) {}),
-      );
-    }
     _code.dispose();
     _email.dispose();
     _reason.dispose();
@@ -123,6 +122,15 @@ class _AdminScreenState extends State<AdminScreen> with WidgetsBindingObserver {
     _manualKey = null;
     final duration = Duration(seconds: result['expiresIn'] as int);
     _expiresAt = DateTime.now().add(duration);
+    _armExpiry(duration);
+    _userId ??= (await widget.api.get('/v1/me'))['id'] as String;
+    await SessionStore.write(SessionStore.adminKey(_userId!), {
+      'session': _session,
+      'expiresAt': _expiresAt!.toUtc().toIso8601String(),
+    });
+    await _load();
+  });
+  void _armExpiry(Duration duration) {
     _expiry?.cancel();
     _expiry = Timer(duration, () {
       if (mounted) {
@@ -134,14 +142,42 @@ class _AdminScreenState extends State<AdminScreen> with WidgetsBindingObserver {
         );
       }
     });
-    await _load();
+  }
+
+  Future<void> _restore() => _run(() async {
+    final me = await widget.api.get('/v1/me');
+    if (!mounted) return;
+    _userId = me['id'] as String;
+    if (kIsWeb) {
+      _session = 'cookie-session';
+      try {
+        await _load();
+      } on ApiException catch (e) {
+        if (e.code != 'admin_session_required') rethrow;
+        _clear();
+      }
+      return;
+    }
+    final saved = await SessionStore.read(SessionStore.adminKey(_userId!));
+    if (saved == null || !mounted) return;
+    _session = saved['session'] as String;
+    _expiresAt = DateTime.parse(saved['expiresAt'] as String);
+    _armExpiry(_expiresAt!.difference(DateTime.now()));
+    await _load(); // Server rejects revoked, expired or other-user grants.
   });
+
   Future<void> _load() async {
     final result = await widget.api.get(
       '/v1/admin/overview',
       headers: _headers,
     );
-    if (mounted) setState(() => _data = result);
+    if (mounted) {
+      if (result['expiresAt'] is String) {
+        _expiresAt = DateTime.parse(result['expiresAt'] as String);
+        _armExpiry(_expiresAt!.difference(DateTime.now()));
+      }
+      setState(() => _data = result);
+    }
   }
 
   Future<void> _lock() => _run(() async {
@@ -251,7 +287,7 @@ class _AdminScreenState extends State<AdminScreen> with WidgetsBindingObserver {
                 ),
                 const SizedBox(height: 12),
                 const Text(
-                  'Sua conta Google precisa estar autorizada. Use o código do seu autenticador para liberar a administração por 5 minutos.',
+                  'Sua conta Google precisa estar autorizada. Use o código do seu autenticador para liberar a administração por 7 dias neste aparelho.',
                 ),
                 const SizedBox(height: 20),
                 if (_setupUri != null) ...[

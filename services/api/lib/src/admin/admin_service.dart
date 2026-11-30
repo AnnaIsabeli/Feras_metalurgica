@@ -711,6 +711,18 @@ class AdminService {
     });
   }
 
+  /// Possession of an opaque grant is sufficient to revoke that grant only.
+  /// Logout remains effective even after the separate app login has expired.
+  Future<void> revokeSession(String? token) async {
+    if (token == null || !RegExp(r'^[A-Za-z0-9_-]{43}$').hasMatch(token)) {
+      return;
+    }
+    await pool.execute(
+      Sql.named('DELETE FROM admin_sessions WHERE token_hash=@hash'),
+      parameters: {'hash': AdminCrypto.digest(token)},
+    );
+  }
+
   Future<void> lock(Principal actor, String? token) async {
     await authorize(actor, token);
     await pool.execute(

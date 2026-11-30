@@ -115,6 +115,7 @@ void main() {
         (jsonDecode(await noFlag.readAsString()) as Map)['token'],
         'cookie-session',
       );
+      clock = clock.add(const Duration(minutes: 11));
       final loggedOut = await handler(
         Request(
           'POST',

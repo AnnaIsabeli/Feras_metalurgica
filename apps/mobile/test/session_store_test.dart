@@ -42,7 +42,7 @@ void main() {
       });
       expect(await SessionStore.read(SessionStore.adminKey('two')), isNull);
       expect(await SessionStore.read(key), isNotNull);
-      await SessionStore.delete(key);
+      await SessionStore.clearDevice();
       expect(await SessionStore.read(key), isNull);
     },
   );

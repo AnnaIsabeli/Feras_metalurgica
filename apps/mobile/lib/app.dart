@@ -180,6 +180,7 @@ class _AppShellState extends State<AppShell> {
                 } catch (_) {
                   /* No stored grant for this account. */
                 }
+                await SessionStore.clearDevice();
                 try {
                   await api.post(
                     '/v1/session/logout',

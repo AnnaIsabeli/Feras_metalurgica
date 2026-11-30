@@ -28,5 +28,9 @@ class SessionStore {
     if (!kIsWeb) await _storage.delete(key: key);
   }
 
+  static Future<void> clearDevice() async {
+    if (!kIsWeb) await _storage.deleteAll();
+  }
+
   static String adminKey(String userId) => 'orcex.admin.$userId';
 }

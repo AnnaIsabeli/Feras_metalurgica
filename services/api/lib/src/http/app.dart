@@ -294,15 +294,7 @@ Handler buildHandler({
       });
     });
     router.post('/v1/session/logout', (Request request) async {
-      final user = await actor(request);
-      final grant = adminToken(request);
-      if (admin != null && grant != null) {
-        try {
-          await admin.lock(user, grant);
-        } on ApiError catch (_) {
-          /* Already expired or revoked. */
-        }
-      }
+      if (admin != null) await admin.revokeSession(adminToken(request));
       return jsonResponse(200, {'loggedOut': true}).change(
         headers: {
           'set-cookie': [

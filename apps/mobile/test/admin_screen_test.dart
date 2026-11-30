@@ -66,6 +66,9 @@ void main() {
       await open(tester, server);
       expect(find.text('Revisar autorização'), findsNothing);
       await unlock(tester);
+      await tester.ensureVisible(find.text('Convidar pessoa por e-mail'));
+      await tester.tap(find.text('Convidar pessoa por e-mail'));
+      await tester.pumpAndSettle();
       await tester.enterText(
         find.widgetWithText(TextFormField, 'E-mail da conta Google'),
         'teammate@example.invalid',

@@ -104,6 +104,17 @@ void main() {
       expect(restoredData['expiresAt'], data['expiresAt']);
       expect(restoredData['token'], 'cookie-session');
       expect(restoredData['seller'], isTrue);
+      final noFlag = await handler(
+        Request(
+          'GET',
+          Uri.parse('https://orcex.shop/v1/session'),
+          headers: {'cookie': cookie.split(';').first},
+        ),
+      );
+      expect(
+        (jsonDecode(await noFlag.readAsString()) as Map)['token'],
+        'cookie-session',
+      );
       final loggedOut = await handler(
         Request(
           'POST',

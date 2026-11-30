@@ -24,6 +24,7 @@ class _AdminScreenState extends State<AdminScreen> with WidgetsBindingObserver {
   String? _userId;
   String? _session, _error, _notice, _setupUri, _manualKey;
   String? _pendingCommand;
+  String? _pendingUserCommand, _pendingUserPayload;
   String? _commandPayload;
   DateTime? _expiresAt;
   Map<String, dynamic>? _data;
@@ -372,17 +373,24 @@ class _AdminScreenState extends State<AdminScreen> with WidgetsBindingObserver {
     if (!mounted || ((resetMfa || admin != oldAdmin) && code == null)) return;
     await _run(() async {
       if (code != null) await _establishSession(code);
+      final payload = '${user['id']}:$resetMfa:$seller:$admin:$justification';
+      if (_pendingUserPayload != payload) {
+        _pendingUserPayload = payload;
+        _pendingUserCommand = const Uuid().v4();
+      }
       final result = await widget.api.post(
         '/v1/admin/users/${user['id']}/${resetMfa ? 'reset-mfa' : 'access'}',
         {
           'reason': justification,
-          'commandId': const Uuid().v4(),
+          'commandId': _pendingUserCommand,
           if (!resetMfa) 'seller': seller,
           if (!resetMfa) 'admin': admin,
         },
         headers: _headers,
       );
       if (!mounted) return;
+      _pendingUserPayload = null;
+      _pendingUserCommand = null;
       if (resetMfa && result['id'] == _userId) {
         setState(
           () => _clear(
@@ -562,78 +570,6 @@ class _AdminScreenState extends State<AdminScreen> with WidgetsBindingObserver {
                   'Vendedor e administrador são permissões distintas. Autorize apenas os acessos necessários.',
                 ),
                 const SizedBox(height: 24),
-                Card(
-                  child: Padding(
-                    padding: const EdgeInsets.all(20),
-                    child: Form(
-                      key: _form,
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          Text(
-                            'Convidar quem ainda não está na lista',
-                            style: Theme.of(context).textTheme.titleLarge,
-                          ),
-                          const SizedBox(height: 16),
-                          TextFormField(
-                            controller: _email,
-                            keyboardType: TextInputType.emailAddress,
-                            autocorrect: false,
-                            maxLength: 254,
-                            decoration: const InputDecoration(
-                              labelText: 'E-mail da conta Google',
-                            ),
-                            validator: (value) =>
-                                value == null ||
-                                    !RegExp(
-                                      r'^[^\s@]+@[^\s@]+\.[^\s@]+$',
-                                    ).hasMatch(value.trim())
-                                ? 'Informe um e-mail válido.'
-                                : null,
-                          ),
-                          const SizedBox(height: 12),
-                          DropdownButtonFormField<String>(
-                            initialValue: _role,
-                            decoration: const InputDecoration(
-                              labelText: 'Acesso',
-                            ),
-                            items: const [
-                              DropdownMenuItem(
-                                value: 'seller',
-                                child: Text('Vendedor'),
-                              ),
-                              DropdownMenuItem(
-                                value: 'admin',
-                                child: Text('Administrador'),
-                              ),
-                            ],
-                            onChanged: _busy
-                                ? null
-                                : (value) => setState(() => _role = value!),
-                          ),
-                          const SizedBox(height: 16),
-                          TextFormField(
-                            controller: _reason,
-                            maxLength: 240,
-                            decoration: const InputDecoration(
-                              labelText: 'Motivo da autorização',
-                            ),
-                            validator: (value) =>
-                                value == null || value.trim().length < 8
-                                ? 'Descreva o motivo com ao menos 8 caracteres.'
-                                : null,
-                          ),
-                          const SizedBox(height: 12),
-                          FilledButton(
-                            onPressed: _busy ? null : _invite,
-                            child: const Text('Revisar autorização'),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 24),
                 Row(
                   children: [
                     Expanded(
@@ -663,6 +599,87 @@ class _AdminScreenState extends State<AdminScreen> with WidgetsBindingObserver {
                       .toLowerCase()
                       .contains(_userSearch))
                     _userCard(raw),
+                const SizedBox(height: 24),
+                ExpansionTile(
+                  title: const Text('Convidar pessoa por e-mail'),
+                  subtitle: const Text(
+                    'Para quem ainda não está na lista de usuários',
+                  ),
+                  children: [
+                    Card(
+                      child: Padding(
+                        padding: const EdgeInsets.all(20),
+                        child: Form(
+                          key: _form,
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              Text(
+                                'Convidar quem ainda não está na lista',
+                                style: Theme.of(context).textTheme.titleLarge,
+                              ),
+                              const SizedBox(height: 16),
+                              TextFormField(
+                                controller: _email,
+                                keyboardType: TextInputType.emailAddress,
+                                autocorrect: false,
+                                maxLength: 254,
+                                decoration: const InputDecoration(
+                                  labelText: 'E-mail da conta Google',
+                                ),
+                                validator: (value) =>
+                                    value == null ||
+                                        !RegExp(
+                                          r'^[^\s@]+@[^\s@]+\.[^\s@]+$',
+                                        ).hasMatch(value.trim())
+                                    ? 'Informe um e-mail válido.'
+                                    : null,
+                              ),
+                              const SizedBox(height: 12),
+                              DropdownButtonFormField<String>(
+                                initialValue: _role,
+                                decoration: const InputDecoration(
+                                  labelText: 'Acesso',
+                                ),
+                                items: const [
+                                  DropdownMenuItem(
+                                    value: 'seller',
+                                    child: Text('Vendedor'),
+                                  ),
+                                  DropdownMenuItem(
+                                    value: 'admin',
+                                    child: Text('Administrador'),
+                                  ),
+                                ],
+                                onChanged: _busy
+                                    ? null
+                                    : (value) => setState(() => _role = value!),
+                              ),
+                              const SizedBox(height: 16),
+                              TextFormField(
+                                controller: _reason,
+                                maxLength: 240,
+                                decoration: const InputDecoration(
+                                  labelText: 'Motivo da autorização',
+                                ),
+                                validator: (value) =>
+                                    value == null || value.trim().length < 8
+                                    ? 'Descreva o motivo com ao menos 8 caracteres.'
+                                    : null,
+                              ),
+                              const SizedBox(height: 12),
+                              FilledButton(
+                                onPressed: _busy ? null : _invite,
+                                child: const Text('Revisar autorização'),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 24),
+                  ],
+                ),
                 const SizedBox(height: 24),
                 Text(
                   'Autorizações recentes',

@@ -34,7 +34,10 @@ Handler buildHandler({
     return null;
   }
 
-  bool browser(Request request) => request.headers['x-orcex-browser'] == '1';
+  bool browser(Request request) =>
+      request.headers['x-orcex-browser'] == '1' ||
+      request.headers.containsKey('origin') ||
+      cookie(request, '__Host-orcex-login') != null;
   String? accessToken(Request request) {
     final header = request.headers['authorization'];
     return header != null && header.startsWith('Bearer ')

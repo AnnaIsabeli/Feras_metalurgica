@@ -4,6 +4,7 @@ import 'package:fera_contracts/fera_contracts.dart';
 import 'quote_view_model.dart';
 import '../../core/api_client.dart';
 import '../pricing/pricing_screen.dart';
+import 'request_status.dart';
 
 class QuoteScreen extends StatelessWidget {
   const QuoteScreen({
@@ -86,7 +87,7 @@ class QuoteScreen extends StatelessWidget {
                       child: ListTile(
                         title: Text(item.product),
                         subtitle: Text(
-                          '${item.customerName ?? 'Cliente'} • ${item.createdAt.toLocal().day}/${item.createdAt.toLocal().month}/${item.createdAt.toLocal().year}\n${_statusLabel(item.status)}${item.unitPriceCents == null ? '' : ' • ${money(item.unitPriceCents! * item.quantity / 100)}'}',
+                          '${item.customerName ?? 'Cliente'} • ${item.createdAt.toLocal().day}/${item.createdAt.toLocal().month}/${item.createdAt.toLocal().year}\n${requestStatusLabel(item.status)}${item.unitPriceCents == null ? '' : ' • ${money(item.unitPriceCents! * item.quantity / 100)}'}',
                         ),
                         trailing: const Icon(Icons.chevron_right),
                         onTap: () async {
@@ -110,20 +111,6 @@ class QuoteScreen extends StatelessWidget {
     ),
   );
 }
-
-String _statusLabel(RequestStatus status) => switch (status) {
-  RequestStatus.received => 'A precificar',
-  RequestStatus.needsInformation => 'Aguardando informações',
-  RequestStatus.drafting => 'Em elaboração',
-  RequestStatus.quoted => 'Proposta enviada',
-  RequestStatus.closed => 'Encerrada',
-  RequestStatus.pending => 'Aguardando aprovação',
-  RequestStatus.approved => 'Aprovado',
-  RequestStatus.rejected => 'Recusado',
-  RequestStatus.inProduction => 'Em produção',
-  RequestStatus.completed => 'Concluído',
-  RequestStatus.cancelled => 'Cancelado',
-};
 
 class NewQuoteScreen extends StatefulWidget {
   const NewQuoteScreen({super.key, required this.model, this.seller = false});
@@ -300,7 +287,7 @@ class _QuoteDetailScreenState extends State<QuoteDetailScreen> {
   }
 
   Future<void> _status(String target) async {
-    final label = _statusLabel(RequestStatus.values.byName(target));
+    final label = requestStatusLabel(RequestStatus.values.byName(target));
     final confirm = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
@@ -376,7 +363,7 @@ class _QuoteDetailScreenState extends State<QuoteDetailScreen> {
             Wrap(
               spacing: 12,
               children: [
-                Chip(label: Text(_statusLabel(item.status))),
+                Chip(label: Text(requestStatusLabel(item.status))),
                 Chip(label: Text('${item.quantity} unidade(s)')),
               ],
             ),
@@ -440,7 +427,7 @@ class _QuoteDetailScreenState extends State<QuoteDetailScreen> {
                     OutlinedButton(
                       onPressed: _busy ? null : () => _status(target),
                       child: Text(
-                        _statusLabel(RequestStatus.values.byName(target)),
+                        requestStatusLabel(RequestStatus.values.byName(target)),
                       ),
                     ),
                 ],
@@ -544,7 +531,7 @@ class _QuoteFiltersState extends State<_QuoteFilters> {
                   DropdownMenuItem(
                     value: s.name,
                     child: Text(
-                      _statusLabel(s),
+                      requestStatusLabel(s),
                       overflow: TextOverflow.ellipsis,
                     ),
                   ),

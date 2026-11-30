@@ -3,6 +3,7 @@ import 'package:fera_contracts/fera_contracts.dart';
 import 'package:flutter/material.dart';
 
 import '../../core/api_client.dart';
+import '../quotes/request_status.dart';
 import 'quote_pdf_actions.dart';
 
 const pricingRates = <String, String>{
@@ -695,6 +696,7 @@ class _PricingScreenState extends State<PricingScreen> {
           Text(request.description),
           const SizedBox(height: 8),
           Text('${request.quantity} unidade(s)'),
+          Text('Status: ${requestStatusLabel(request.status)}'),
           Text('Solicitada em ${dateTime(request.createdAt.toLocal())}'),
           SelectableText('Referência: ${request.id}'),
         ],

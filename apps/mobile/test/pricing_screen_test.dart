@@ -136,8 +136,9 @@ Future<void> openScreen(
   WidgetTester tester,
   FakeApi server, {
   QuoteRequest? forRequest,
+  Size size = const Size(1100, 2400),
 }) async {
-  await tester.binding.setSurfaceSize(const Size(1100, 2400));
+  await tester.binding.setSurfaceSize(size);
   addTearDown(() => tester.binding.setSurfaceSize(null));
   final api = server.client();
   addTearDown(api.close);
@@ -161,6 +162,22 @@ Future<void> pickFromDropdown(WidgetTester tester, String option) async {
 Future<void> tapButton(WidgetTester tester, String label) async {
   await tester.ensureVisible(find.text(label));
   await tester.tap(find.text(label));
+  await tester.pumpAndSettle();
+}
+
+Finder removeButtons() => find.byTooltip('Remover insumo');
+
+IconButton removeButton(WidgetTester tester, int index) =>
+    tester.widget<IconButton>(
+      find.ancestor(
+        of: removeButtons().at(index),
+        matching: find.byType(IconButton),
+      ),
+    );
+
+Future<void> tapRemove(WidgetTester tester, int index) async {
+  await tester.ensureVisible(removeButtons().at(index));
+  await tester.tap(removeButtons().at(index));
   await tester.pumpAndSettle();
 }
 
@@ -328,6 +345,143 @@ void main() {
       findsOneWidget,
     );
     expect(server.calls, ['GET /v1/materials']);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('shows the request status', (tester) async {
+    final server = FakeApi();
+    await openScreen(tester, server, forRequest: request);
+    expect(find.text('Status: A precificar'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('adds and removes materials; the last one cannot be removed', (
+    tester,
+  ) async {
+    final server = FakeApi();
+    await openScreen(tester, server, forRequest: request);
+    expect(find.text('Insumo 1'), findsOneWidget);
+    expect(find.text('Insumo 2'), findsNothing);
+    expect(removeButton(tester, 0).onPressed, isNull);
+
+    await tapButton(tester, 'Adicionar material');
+    expect(find.text('Insumo 2'), findsOneWidget);
+    expect(removeButton(tester, 0).onPressed, isNotNull);
+
+    final quantities = find.widgetWithText(
+      TextFormField,
+      'Quantidade consumida',
+    );
+    await tester.enterText(quantities.at(0), '3');
+    await tester.enterText(quantities.at(1), '5');
+
+    // Remove o primeiro: o que sobra mantém o valor digitado no segundo.
+    await tapRemove(tester, 0);
+    expect(find.text('Insumo 2'), findsNothing);
+    expect(find.text('Insumo 1'), findsOneWidget);
+    final left = tester.widget<TextFormField>(
+      find.widgetWithText(TextFormField, 'Quantidade consumida'),
+    );
+    expect(left.controller!.text, '5');
+    expect(removeButton(tester, 0).onPressed, isNull);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('percent outside 0-100 stays local and is not sent', (
+    tester,
+  ) async {
+    final server = FakeApi();
+    await openScreen(tester, server, forRequest: request);
+    await pickFromDropdown(tester, 'Metalon / m');
+    await tester.enterText(
+      find.widgetWithText(TextFormField, 'Simples Nacional'),
+      '101',
+    );
+    await tapButton(tester, 'Calcular preço');
+    expect(find.text('Use um percentual de 0 a 100.'), findsOneWidget);
+    expect(server.calls.where((c) => c.startsWith('POST')), isEmpty);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('percentages must sum to less than 100%', (tester) async {
+    final server = FakeApi();
+    await openScreen(tester, server, forRequest: request);
+    await pickFromDropdown(tester, 'Metalon / m');
+    await tester.enterText(
+      find.widgetWithText(TextFormField, 'Margem líquida desejada'),
+      '60',
+    );
+    await tester.enterText(
+      find.widgetWithText(TextFormField, 'Simples Nacional'),
+      '40',
+    );
+    await tapButton(tester, 'Calcular preço');
+    expect(
+      find.text(
+        'A soma dos percentuais, incluindo a margem, deve ser menor que 100%.',
+      ),
+      findsOneWidget,
+    );
+    expect(server.calls.where((c) => c.startsWith('POST')), isEmpty);
+
+    // Abaixo de 100% passa, e a vírgula vira fração (4,5 -> 0,045).
+    await tester.enterText(
+      find.widgetWithText(TextFormField, 'Simples Nacional'),
+      '4,5',
+    );
+    await tapButton(tester, 'Calcular preço');
+    final rates = server.bodies['POST /v1/pricing/calculate']!['rates'];
+    expect(rates['simplesNacionalRate'], closeTo(0.045, 1e-9));
+    expect(rates['targetNetMarginRate'], closeTo(0.6, 1e-9));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('layout stacks fields on a narrow screen', (tester) async {
+    final server = FakeApi();
+    await openScreen(
+      tester,
+      server,
+      forRequest: request,
+      size: const Size(400, 3200),
+    );
+    final quantity = find.widgetWithText(TextFormField, 'Quantidade consumida');
+    final cost = find.widgetWithText(InputDecorator, 'Custo por unidade').first;
+    expect(
+      tester.getTopLeft(cost).dy,
+      greaterThan(tester.getTopLeft(quantity).dy),
+    );
+    expect(tester.getTopLeft(cost).dx, tester.getTopLeft(quantity).dx);
+
+    final simples = find.widgetWithText(TextFormField, 'Simples Nacional');
+    final pis = find.widgetWithText(TextFormField, 'PIS / COFINS');
+    expect(
+      tester.getTopLeft(pis).dy,
+      greaterThan(tester.getTopLeft(simples).dy),
+    );
+    expect(tester.getTopLeft(pis).dx, tester.getTopLeft(simples).dx);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('layout puts fields side by side on a wide screen', (
+    tester,
+  ) async {
+    final server = FakeApi();
+    await openScreen(tester, server, forRequest: request);
+    final quantity = find.widgetWithText(TextFormField, 'Quantidade consumida');
+    final cost = find.widgetWithText(InputDecorator, 'Custo por unidade').first;
+    expect(tester.getTopLeft(cost).dy, tester.getTopLeft(quantity).dy);
+    expect(
+      tester.getTopLeft(cost).dx,
+      greaterThan(tester.getTopLeft(quantity).dx),
+    );
+
+    final simples = find.widgetWithText(TextFormField, 'Simples Nacional');
+    final pis = find.widgetWithText(TextFormField, 'PIS / COFINS');
+    expect(tester.getTopLeft(pis).dy, tester.getTopLeft(simples).dy);
+    expect(
+      tester.getTopLeft(pis).dx,
+      greaterThan(tester.getTopLeft(simples).dx),
+    );
     expect(tester.takeException(), isNull);
   });
 }

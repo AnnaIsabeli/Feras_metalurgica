@@ -27,7 +27,7 @@ O cadastro inicial continua exigindo convite válido e confirmação do novo TOT
 - Token administrativo aleatório de 256 bits, armazenado apenas por hash no banco e no armazenamento criptografado do Android ou em cookie Secure/HttpOnly/SameSite=Strict no site. Exige também uma sessão autenticada da mesma conta.
 - Autorização de alterações dentro de transação, verificação de administrador ativo, parâmetros SQL, campos permitidos, identificador idempotente e auditoria.
 - Nada de cookies administrativos ou tokens em URL/localStorage. Respostas não devem ser armazenadas em cache. Origem administrativa do navegador limitada a `https://orcex.shop`.
-- Configuração do autenticador só é entregue ao próprio convidado, com prazo de dez minutos. Depois de ativada, o segredo não pode ser recuperado/resetado pelo endpoint público.
+- Configuração do autenticador só é entregue ao próprio convidado, com prazo de dez minutos. Depois de ativada, a chave não é devolvida novamente. Uma redefinição autorizada invalida o segredo anterior e exige nova configuração pessoal.
 - A aplicação não administra contas Google, senhas Google ou acesso SSH ao servidor.
 
 ## Configuração pelo operador
@@ -45,11 +45,11 @@ O cadastro inicial continua exigindo convite válido e confirmação do novo TOT
 
 ## Recuperação e suspensão
 
-Não há endpoint público para redefinir MFA ou suspender outros administradores nesta entrega. Recuperação de acesso exige o operador autorizado pelo SSH. Para suspender uma conta administrativa, desabilite seu registro em `admin_accounts` e remova suas sessões em `admin_sessions`, dentro de transação; não altere o vínculo Google ou outros usuários. Convites ainda não aceitos desse administrador deixam de ser aplicáveis. Preserve a auditoria e realize backup antes da intervenção.
+Administradores podem editar perfis e redefinir MFA pela lista, com motivo, auditoria e confirmação TOTP recente para operações administrativas sensíveis. Se ninguém mais tiver acesso administrativo habilitado ou se o único administrador perder o autenticador, a recuperação continua exigindo um operador autorizado pelo SSH. A alternativa operacional é desabilitar a conta em `admin_accounts` e remover suas liberações em `admin_sessions`, dentro de transação; preserve o vínculo Google, o histórico e os dados dos demais usuários. Faça backup antes de qualquer intervenção direta.
 
 ## Endpoints
 
-Todos exigem Google verificado; os acessos são revalidados no servidor.
+Leitura, configuração e alterações exigem Google verificado; os acessos são revalidados no servidor. O encerramento apenas revoga a credencial apresentada e não concede acesso nem devolve dados.
 
 | Endpoint | Exigência adicional |
 | --- | --- |
@@ -57,7 +57,7 @@ Todos exigem Google verificado; os acessos são revalidados no servidor.
 | `POST /v1/admin/session` | Identidade Google verificada + TOTP, conta habilitada e convite ainda válido na primeira ativação |
 | `GET /v1/admin/overview` | Sessão MFA válida |
 | `POST /v1/admin/invitations` | Sessão MFA válida, confirmação no cliente e comando validado/idempotente |
-| `POST /v1/admin/lock` | Sessão MFA válida; encerra a própria sessão |
+| `POST /v1/admin/lock` | Posse da credencial opaca; somente a liberação apresentada é revogada, mesmo com login expirado |
 
 ## Validação
 

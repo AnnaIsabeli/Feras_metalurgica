@@ -362,6 +362,31 @@ Handler buildHandler({
         await admin.invite(user, adminToken(request), await readJson(request)),
       );
     });
+    router.post(
+      '/v1/admin/users/<id>/access',
+      (Request request, String id) async => jsonResponse(
+        200,
+        await admin.manageUser(
+          await adminActor(request),
+          adminToken(request),
+          id,
+          await readJson(request),
+        ),
+      ),
+    );
+    router.post(
+      '/v1/admin/users/<id>/reset-mfa',
+      (Request request, String id) async => jsonResponse(
+        200,
+        await admin.manageUser(
+          await adminActor(request),
+          adminToken(request),
+          id,
+          await readJson(request),
+          resetMfa: true,
+        ),
+      ),
+    );
     router.post('/v1/admin/lock', (Request request) async {
       await admin.lock(await adminActor(request), adminToken(request));
       return jsonResponse(200, {'locked': true}).change(

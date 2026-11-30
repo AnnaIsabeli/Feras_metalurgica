@@ -70,3 +70,11 @@ MFA reduz riscos de credencial roubada, mas TOTP pode ser alvo de phishing. Ning
 Login no Android e no site permanece por até dez minutos, inclusive ao reabrir. O servidor valida um envelope assinado com finalidade própria e prazo absoluto, além de verificar a identidade Google e recarregar permissões. Uma sessão curta não pode renovar a si mesma; o prazo também é limitado à validade do token Google. Tokens não ficam no armazenamento JavaScript do navegador.
 
 A liberação MFA dura sete dias por aparelho/navegador e conta, exigindo novo login após os dez minutos sem pedir TOTP novamente nesse período. Navegar para outra tela não revoga a liberação. Sair explicitamente remove a sessão local/cookie e revoga a liberação administrativa; Bloquear administração revoga apenas a liberação MFA. Sessões administrativas anteriores mantêm seu prazo original; a nova duração vale para novos desbloqueios. Convites de administrador continuam exigindo confirmação MFA nos últimos dois minutos.
+
+## Usuários cadastrados
+
+A lista permite buscar nome/e-mail e editar os perfis de vendedor e administrador. Cada alteração tem motivo obrigatório, confirmação, comando idempotente e auditoria. Remover um perfil revoga sessões administrativas e/ou convites antigos quando aplicável; ninguém altera os próprios perfis pelo painel. Autorizar/revogar administrador e redefinir MFA exigem uma confirmação TOTP nova e autorização administrativa criada nos últimos dois minutos.
+
+Redefinir MFA não revela o segredo anterior: ele é invalidado, todas as liberações do destinatário são revogadas e uma nova configuração pessoal é autorizada por sete dias. A identidade Google, os orçamentos e o histórico permanecem. Na redefinição do próprio MFA, o vínculo de recuperação é emitido sem depender do autenticador que acabou de ser invalidado, e o administrador responsável continua identificado na auditoria.
+
+Endpoints: `POST /v1/admin/users/:id/access` e `POST /v1/admin/users/:id/reset-mfa`. Ambos exigem identidade verificada, liberação MFA válida, motivo, comando UUID e validação de acesso no servidor. Não aceitam e-mail arbitrário para escolher uma conta existente.

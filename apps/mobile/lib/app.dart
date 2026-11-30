@@ -184,7 +184,7 @@ class _AppShellState extends State<AppShell> {
                   await api.post(
                     '/v1/session/logout',
                     {},
-                    headers: {if (grant != null) 'x-admin-session': grant},
+                    headers: {'x-admin-session': ?grant},
                   );
                 } catch (_) {
                   /* Local credentials have already been removed. */

@@ -85,6 +85,18 @@ void main() {
     },
   );
   test(
+    'locking administration always clears its cookie after login expiry',
+    () async {
+      final response = await handler(
+        request('/v1/admin/lock', token: 'expired'),
+      );
+      expect(response.statusCode, 200);
+      expect(response.headers['set-cookie'], contains('__Host-orcex-admin=;'));
+      expect(response.headers['set-cookie'], contains('Max-Age=0'));
+      expect(response.headers['set-cookie'], contains('HttpOnly'));
+    },
+  );
+  test(
     'administration rejects a different origin even if regular API permits it',
     () async {
       final response = await handler(

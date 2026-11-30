@@ -25,6 +25,11 @@ jobs:
         working-directory: apps/mobile
       - run: flutter test
         working-directory: apps/mobile
+      - uses: actions/upload-artifact@v4
+        with:
+          name: orcex-dependency-locks
+          path: apps/mobile/pubspec.lock
+          retention-days: 7
       - name: Build validation APK against HTTPS API
         working-directory: apps/mobile
         run: flutter build apk --release --dart-define=API_BASE_URL=https://orcex.shop/api

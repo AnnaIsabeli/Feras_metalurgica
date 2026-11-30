@@ -325,6 +325,13 @@ class AdminService {
       ),
       parameters: {'hash': AdminCrypto.digest(token!), 'id': actor.id},
     );
+    if (validity.isEmpty) {
+      throw const ApiError(
+        401,
+        'admin_session_required',
+        'Sessão administrativa encerrada.',
+      );
+    }
     return {
       'expiresAt': (validity.single.first as DateTime)
           .toUtc()

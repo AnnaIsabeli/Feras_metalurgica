@@ -201,12 +201,15 @@ class _AdminScreenState extends State<AdminScreen> with WidgetsBindingObserver {
       ),
     );
     if (confirm != true || !mounted) return;
+    final freshCode = role == 'admin' ? await _confirmMfa() : null;
+    if (!mounted || (role == 'admin' && freshCode == null)) return;
     final payload = '$email\n$role\n$reason';
     if (_commandPayload != payload) {
       _pendingCommand = const Uuid().v4();
       _commandPayload = payload;
     }
     await _run(() async {
+      if (freshCode != null) await _establishSession(freshCode);
       final result = await widget.api.post('/v1/admin/invitations', {
         'email': email,
         'role': role,

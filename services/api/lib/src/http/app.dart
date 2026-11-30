@@ -383,7 +383,8 @@ Handler buildHandler({
       ),
     );
     router.post('/v1/admin/lock', (Request request) async {
-      await admin.lock(await adminActor(request), adminToken(request));
+      // Possession permits revoking this grant only; login may just have expired.
+      await admin.revokeSession(adminToken(request));
       return jsonResponse(200, {'locked': true}).change(
         headers: {'set-cookie': sessionCookie('__Host-orcex-admin', '', 0)},
       );
